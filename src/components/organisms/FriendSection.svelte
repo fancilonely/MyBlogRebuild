@@ -13,10 +13,13 @@ import type { FriendItem } from "../../data/friends";
 
 let {
 	friends = [] as FriendItem[],
+	categories = [] as string[],
 	title = i18n(I18nKey.friends),
 	subtitle = i18n(I18nKey.friendsBanner),
 }: {
 	friends?: FriendItem[];
+	/** 分类展示顺序（来自 data/friends 的 friendsCategories） */
+	categories?: string[];
 	title?: string;
 	subtitle?: string;
 } = $props();
@@ -29,11 +32,15 @@ type FilterPhase = "idle" | "loading" | "out";
 let phase = $state<FilterPhase>("idle");
 let phaseTimers: ReturnType<typeof setTimeout>[] = [];
 
-const tagItems = $derived(
-	Array.from(new Set(friends.flatMap((friend) => friend.tags)))
-		.sort((a, b) => a.localeCompare(b))
-		.map((tag) => ({ value: tag, label: tag })),
-);
+// 标签 chip 顺序跟随分类表；数据里出现的未登记标签追加在末尾，避免筛选入口丢失
+const tagItems = $derived.by(() => {
+	const present = new Set(friends.flatMap((friend) => friend.tags));
+	const ordered = categories.filter((category) => present.has(category));
+	const extras = [...present]
+		.filter((tag) => !categories.includes(tag))
+		.sort((a, b) => a.localeCompare(b));
+	return [...ordered, ...extras].map((tag) => ({ value: tag, label: tag }));
+});
 
 const filtered = $derived.by(() => {
 	const normalizedQuery = query.trim().toLowerCase();
@@ -53,6 +60,27 @@ const filtered = $derived.by(() => {
 			(value) => value.toLowerCase().includes(normalizedQuery),
 		);
 	});
+});
+
+/** 是否处于「搜索 / 标签筛选」状态：此时平铺结果，不按分类分区 */
+const isFiltering = $derived(query.trim() !== "" || selectedTag !== "");
+
+/**
+ * 分区展示：每张卡片的第一个标签即所属分类，分区顺序 = categories 顺序；
+ * 数据里出现但未登记的分类按出现顺序补在后面（不丢条目）。
+ */
+const groups = $derived.by(() => {
+	const order = [...categories];
+	for (const friend of filtered) {
+		const category = friend.tags[0];
+		if (category && !order.includes(category)) order.push(category);
+	}
+	return order
+		.map((category) => ({
+			category,
+			items: filtered.filter((friend) => friend.tags[0] === category),
+		}))
+		.filter((group) => group.items.length > 0);
 });
 
 const visibleCount = $derived(filtered.length);
@@ -156,11 +184,43 @@ onMount(() => {
 		</div>
 	{:else if filtered.length > 0}
 		{#key `${query}|${selectedTag}`}
-			<div class="friend-section__list">
-				{#each filtered as friend (friend.id)}
-					<FriendCard {friend} />
-				{/each}
-			</div>
+			{#if isFiltering}
+				<!-- 搜索 / 筛选：平铺结果，不按分类分区 -->
+				<div class="friend-section__results">
+					<div class="friend-section__list">
+						{#each filtered as friend (friend.id)}
+							<FriendCard {friend} />
+						{/each}
+					</div>
+				</div>
+			{:else}
+				<!-- 默认：按分类分区渲染（分区顺序来自 data/friends 的 friendsCategories） -->
+				<div class="friend-section__groups">
+					{#each groups as group, index (group.category)}
+						<section
+							class="friend-section__group"
+							aria-labelledby={`friend-group-${index}`}
+						>
+							<div class="friend-section__group-header">
+								<h2
+									class="friend-section__group-title"
+									id={`friend-group-${index}`}
+								>
+									{group.category}
+								</h2>
+								<span class="friend-section__group-count">
+									{countLabel(group.items.length)}
+								</span>
+							</div>
+							<div class="friend-section__list">
+								{#each group.items as friend (friend.id)}
+									<FriendCard {friend} />
+								{/each}
+							</div>
+						</section>
+					{/each}
+				</div>
+			{/if}
 		{/key}
 	{:else}
 		<div class="friend-section__empty">
@@ -233,11 +293,34 @@ onMount(() => {
 		&--out
 			animation: friend-loading-out var(--m3e-duration-short) var(--m3e-easing-emphasized-accelerate) both
 
+	&__results,
+	&__groups
+		padding-top: 1.5rem
+
+	/* 分区标题：分类名 + 数量（h2，页内标题由 PageHeader 的 h1 承担） */
+	&__group + &__group
+		margin-top: 2rem
+
+	&__group-header
+		display: flex
+		align-items: baseline
+		gap: 0.5rem
+		margin-bottom: 0.875rem
+
+	&__group-title
+		margin: 0
+		color: var(--on-surface)
+		font: var(--m3e-type-title-medium)
+		font-weight: 600
+
+	&__group-count
+		color: var(--on-surface-variant)
+		font: var(--m3e-type-body-small)
+
 	&__list
 		display: grid
 		grid-template-columns: 1fr
 		gap: 1rem
-		padding-top: 1.5rem
 		animation: friend-fade-in var(--m3e-duration-medium) var(--m3e-easing-standard)
 
 		@media (min-width: bp-md)
@@ -259,7 +342,8 @@ onMount(() => {
 	@media (max-width: bp-sm - 1px)
 		padding: 1rem 0.75rem
 
-		&__list
+		&__results,
+		&__groups
 			padding-top: 1.25rem
 
 /* 筛选结果淡入（reduced-motion 由全局 motion-reduced 规则禁用动画） */
